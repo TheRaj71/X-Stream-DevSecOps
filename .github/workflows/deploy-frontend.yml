@@ -75,7 +75,7 @@ jobs:
 
   deploy:
     name: Deploy static frontend
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && vars.AWS_DEPLOY_ROLE_ARN != ''
     needs: verify
     runs-on: ubuntu-latest
     permissions:
