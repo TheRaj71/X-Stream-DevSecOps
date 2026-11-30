@@ -31,17 +31,19 @@ export default function AppwriteLogin() {
   }, []);
 
   useEffect(() => {
-    if (showLoginForm || !isMobile) {
+    if ((showLoginForm || !isMobile) && SITEKEY) {
       const initTurnstile = () => {
-        if (window.turnstile) {
-          window.turnstile.render(document.getElementById("turnstile"), {
+        const container = document.getElementById("turnstile");
+        if (window.turnstile && container) {
+          window.turnstile.render(container, {
             sitekey: SITEKEY,
             callback: (token) => setCaptchaToken(token),
           });
         }
       };
 
-      setTimeout(initTurnstile, 1000);
+      const timer = setTimeout(initTurnstile, 1000);
+      return () => clearTimeout(timer);
     }
   }, [showLoginForm, isMobile, SITEKEY]);
 

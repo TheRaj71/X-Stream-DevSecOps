@@ -1,0 +1,64 @@
+pipeline {
+  agent any
+
+  environment {
+    AWS_DEFAULT_REGION = 'ap-southeast-2'
+    S3_BUCKET_NAME     = 'x-stream-devsecops-857229543889-ap-southeast-2-site'
+    LOG_GROUP          = '/x-stream-devsecops/X-Stream-DevSecOps/deployments'
+    IMAGE_TAG          = "xstream-frontend:${env.BUILD_NUMBER}"
+  }
+
+  stages {
+    stage('Install & Lint') {
+      steps {
+        dir('frontend') {
+          sh 'npm ci'
+          sh 'npm run lint || true'
+        }
+      }
+    }
+
+    stage('Build Frontend') {
+      steps {
+        dir('frontend') {
+          sh 'npm run build'
+        }
+      }
+    }
+
+    stage('Docker Build & Trivy Scan') {
+      steps {
+        sh "docker build -t ${IMAGE_TAG} frontend"
+        sh "trivy image --exit-code 1 --ignore-unfixed --severity HIGH,CRITICAL ${IMAGE_TAG}"
+      }
+    }
+
+    stage('Dependency & Secret Scans') {
+      steps {
+        dir('frontend') {
+          sh 'npm audit --omit=dev --audit-level=high'
+        }
+        sh 'gitleaks detect --redact --exit-code 2'
+      }
+    }
+
+    stage('Deploy to AWS S3 & CloudWatch') {
+      when {
+        branch 'main'
+      }
+      steps {
+        withCredentials([[
+          $class: 'AmazonWebServicesCredentialsBinding',
+          credentialsId: 'aws-xstream-ci'
+        ]]) {
+          sh 'aws s3 sync frontend/dist/ "s3://${S3_BUCKET_NAME}" --delete'
+          sh '''
+            aws cloudwatch put-metric-data \
+              --namespace "XStream/DevSecOps" \
+              --metric-data "MetricName=DeploymentSuccess,Dimensions=[{Name=Environment,Value=production}],Value=1,Unit=Count"
+          '''
+        }
+      }
+    }
+  }
+}

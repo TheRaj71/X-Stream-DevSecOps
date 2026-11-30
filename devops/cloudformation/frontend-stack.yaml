@@ -212,10 +212,60 @@ Resources:
                   StringEquals:
                     cloudwatch:namespace: XStream/DevSecOps
 
+  SiteHttpsApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub '${AWS::StackName}-https-proxy'
+      ProtocolType: HTTP
+
+  SiteHttpsRootIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref SiteHttpsApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: GET
+      IntegrationUri: !Sub '${SiteBucket.WebsiteURL}/index.html'
+      PayloadFormatVersion: '1.0'
+
+  SiteHttpsProxyIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref SiteHttpsApi
+      IntegrationType: HTTP_PROXY
+      IntegrationMethod: GET
+      IntegrationUri: !Sub '${SiteBucket.WebsiteURL}'
+      PayloadFormatVersion: '1.0'
+      RequestParameters:
+        overwrite:path: $request.path
+
+  SiteHttpsRootRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref SiteHttpsApi
+      RouteKey: 'GET /'
+      Target: !Sub 'integrations/${SiteHttpsRootIntegration}'
+
+  SiteHttpsProxyRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref SiteHttpsApi
+      RouteKey: 'GET /{proxy+}'
+      Target: !Sub 'integrations/${SiteHttpsProxyIntegration}'
+
+  SiteHttpsStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref SiteHttpsApi
+      StageName: '$default'
+      AutoDeploy: true
+
 Outputs:
   WebsiteUrl:
     Description: S3 static website URL
     Value: !GetAtt SiteBucket.WebsiteURL
+  WebsiteHttpsUrl:
+    Description: HTTPS endpoint for Appwrite CORS compatibility
+    Value: !GetAtt SiteHttpsApi.ApiEndpoint
   BucketName:
     Value: !Ref SiteBucket
   GitHubDeployRoleArn:

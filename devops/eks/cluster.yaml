@@ -1,0 +1,21 @@
+# Short-lived demo EKS cluster configuration (ap-southeast-2).
+# Note: EKS control plane incurs ~$0.10/hr (~$73/month) plus EC2 worker charges.
+# Create only for live demonstration and delete afterward with:
+#   eksctl delete cluster -f devops/eks/cluster.yaml
+
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: x-stream-devsecops-demo
+  region: ap-southeast-2
+  version: "1.31"
+
+managedNodeGroups:
+  - name: frontend-ng
+    instanceType: t3.small
+    desiredCapacity: 1
+    minSize: 1
+    maxSize: 2
+    spot: true
+    volumeSize: 20
