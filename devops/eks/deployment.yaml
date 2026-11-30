@@ -31,7 +31,7 @@ spec:
       containers:
         # Container image built from frontend/Dockerfile and pushed to Amazon ECR
         - name: frontend
-          image: 857229543889.dkr.ecr.ap-southeast-2.amazonaws.com/xstream-devsecops-frontend:latest
+          image: 857229543889.dkr.ecr.ap-southeast-2.amazonaws.com/x-stream-devsecops-frontend:latest
           imagePullPolicy: Always
           # Container port exposed by Nginx
           ports:
