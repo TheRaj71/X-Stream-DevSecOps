@@ -4,10 +4,11 @@ Standalone college deployment project containing the X-Stream frontend and backe
 
 ## Deployment design
 
-- The Vite frontend is built by GitHub Actions and hosted in a private S3 bucket behind CloudFront.
-- CloudFormation provisions the bucket, CloudFront distribution, and a narrowly scoped GitHub Actions role.
-- GitHub Actions uses OIDC short-lived AWS credentials; do not store AWS access keys in GitHub.
-- Pull requests run frontend lint, build, dependency audit, and secret scanning. Pushes to `main` deploy the frontend.
+- The Vite frontend is built by GitHub Actions, scanned with Trivy, `npm audit`, and Gitleaks, and hosted on Amazon S3 static website hosting in `ap-southeast-2`.
+- CloudFormation (`devops/cloudformation/frontend-stack.yaml`) provisions the S3 website bucket, public read bucket policy, GitHub OIDC provider, narrowly scoped GitHub Actions IAM role, CloudWatch Log Group, CloudWatch Dashboard, and CloudWatch deployment failure Alarm.
+- GitHub Actions uses OIDC short-lived AWS credentials; no AWS access keys are stored in GitHub.
+- After each deployment, GitHub Actions publishes deployment metrics (`XStream/DevSecOps` namespace) and structured deployment events to CloudWatch Logs.
+- Pull requests run frontend lint, build, Docker build + Trivy scan, dependency audit, and secret scanning. Pushes to `main` (or manual workflow dispatches) deploy the frontend to AWS.
 - The backend source is included for a future container deployment. It is not deployed by this low-cost frontend workflow.
 
 ## Local configuration
@@ -16,23 +17,22 @@ Keep local-only values in `local-env/`. It is ignored by Git. Never copy AWS cre
 
 For local builds, create `local-env/frontend.env` with the public Vite configuration needed by the app, then load those values into the local shell before running `npm run build` in `frontend/`. For Actions builds, place only the required public frontend configuration in repository/environment variables or build-time secrets and map it into the build step. Do not commit the local file.
 
-## One-time AWS setup
+## AWS setup
 
-1. Configure a valid AWS CLI profile locally and select a region supported by CloudFront and CloudFormation. Use a dedicated student/demo AWS account if possible.
-2. Confirm the account with `aws sts get-caller-identity`.
-3. Create the infrastructure stack from `devops/cloudformation/frontend-stack.yaml`, passing the GitHub owner and this repository name. The template creates an OIDC provider, an S3 bucket, CloudFront distribution, and a GitHub deployment role. It assumes the account does not already have the GitHub token OIDC provider; reuse or adapt the provider if it already exists.
-4. Save the stack outputs as GitHub repository **Variables**:
+1. Configure a valid AWS CLI profile locally (`aws sts get-caller-identity --profile xstream`).
+2. Deploy the infrastructure stack from `devops/cloudformation/frontend-stack.yaml` with `GitHubOwner` and `GitHubRepository`.
+3. Save the stack outputs as GitHub repository **Variables**:
    - `AWS_DEPLOY_ROLE_ARN` = `GitHubDeployRoleArn`
-   - `AWS_REGION` = stack region
+   - `AWS_REGION` = `ap-southeast-2`
    - `S3_BUCKET_NAME` = `BucketName`
-   - `CLOUDFRONT_DISTRIBUTION_ID` = `DistributionId`
-5. Push to `main` or run the workflow manually. The deployed site URL is the `WebsiteUrl` stack output.
-
-The first CloudFormation deployment needs local AWS permissions to create CloudFormation, IAM OIDC providers and roles, S3 buckets, and CloudFront resources. Review the change set before executing it.
+   - `CLOUDWATCH_LOG_GROUP` = `LogGroupName`
+   - `WEBSITE_URL` = `WebsiteUrl`
+   - (Optional) `CLOUDFRONT_DISTRIBUTION_ID` if CloudFront is enabled later after AWS account verification.
+4. Push to `main` or run the workflow manually. The deployed site URL is the `WebsiteUrl` stack output, and observability is in CloudWatch under `DashboardUrl`.
 
 ## Cost and cleanup
 
-This architecture avoids always-on EC2, EKS, NAT gateways, and load balancers. S3 requests/storage and CloudFront data transfer still have service pricing; monitor the AWS Billing console and configure a budget alert before deploying. Delete the CloudFormation stack after the college demo to remove its resources. Empty the S3 bucket first if it contains deployed files.
+This architecture avoids always-on EC2, EKS, NAT gateways, and load balancers, staying within Free Tier / pennies-per-month allowances for a static student demo (7-day CloudWatch log retention, 1 dashboard, 1 alarm, S3 static website). Monitor the AWS Billing console and set a budget alert. Delete the CloudFormation stack after the college demo to remove its resources (empty the S3 bucket first if it contains deployed files).
 
 ## Optional container demo
 

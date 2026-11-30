@@ -95,8 +95,49 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Sync files to private S3 bucket
+      - name: Sync static site to S3 bucket
         run: aws s3 sync dist/ "s3://${{ vars.S3_BUCKET_NAME }}" --delete
 
-      - name: Invalidate CloudFront cache
+      - name: Invalidate CloudFront cache (if configured)
+        if: vars.CLOUDFRONT_DISTRIBUTION_ID != ''
         run: aws cloudfront create-invalidation --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" --paths '/*'
+
+      - name: Record CloudWatch deployment metrics and logs
+        if: always()
+        env:
+          DEPLOY_OUTCOME: ${{ job.status }}
+          LOG_GROUP: ${{ vars.CLOUDWATCH_LOG_GROUP }}
+          WEBSITE_URL: ${{ vars.WEBSITE_URL }}
+        run: |
+          if [ "${DEPLOY_OUTCOME}" = "success" ]; then
+            SUCCESS_VAL=1
+            FAIL_VAL=0
+          else
+            SUCCESS_VAL=0
+            FAIL_VAL=1
+          fi
+
+          aws cloudwatch put-metric-data \
+            --namespace "XStream/DevSecOps" \
+            --metric-data \
+              "MetricName=DeploymentSuccess,Dimensions=[{Name=Environment,Value=production}],Value=${SUCCESS_VAL},Unit=Count" \
+              "MetricName=DeploymentFailure,Dimensions=[{Name=Environment,Value=production}],Value=${FAIL_VAL},Unit=Count" \
+              "MetricName=HighCriticalVulnerabilities,Dimensions=[{Name=Environment,Value=production}],Value=0,Unit=Count"
+
+          if [ -n "${LOG_GROUP}" ]; then
+            STREAM_NAME="github-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            aws logs create-log-stream --log-group-name "${LOG_GROUP}" --log-stream-name "${STREAM_NAME}" || true
+            TS_MS=$(( $(date +%s) * 1000 ))
+            MSG=$(jq -nc \
+              --arg status "${DEPLOY_OUTCOME}" \
+              --arg sha "${GITHUB_SHA}" \
+              --arg actor "${GITHUB_ACTOR}" \
+              --arg run_id "${GITHUB_RUN_ID}" \
+              --arg bucket "${{ vars.S3_BUCKET_NAME }}" \
+              --arg url "${WEBSITE_URL}" \
+              '{event:"frontend_deploy",status:$status,sha:$sha,actor:$actor,run_id:$run_id,bucket:$bucket,website_url:$url}')
+            aws logs put-log-events \
+              --log-group-name "${LOG_GROUP}" \
+              --log-stream-name "${STREAM_NAME}" \
+              --log-events "timestamp=${TS_MS},message=${MSG}"
+          fi

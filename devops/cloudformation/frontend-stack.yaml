@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Low-cost private S3 and CloudFront hosting plus GitHub Actions OIDC deployment role.
+Description: Low-cost S3 static website hosting, CloudWatch observability, and GitHub Actions OIDC deployment role.
 
 Parameters:
   GitHubOwner:
@@ -22,63 +22,20 @@ Resources:
   SiteBucket:
     Type: AWS::S3::Bucket
     Properties:
-      BucketName: !Sub '${AWS::StackName}-${AWS::AccountId}-${AWS::Region}-site'
+      BucketName: !Sub 'x-stream-devsecops-${AWS::AccountId}-${AWS::Region}-site'
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
-        BlockPublicPolicy: true
+        BlockPublicPolicy: false
         IgnorePublicAcls: true
-        RestrictPublicBuckets: true
+        RestrictPublicBuckets: false
       OwnershipControls:
         Rules:
           - ObjectOwnership: BucketOwnerEnforced
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
       VersioningConfiguration:
         Status: Suspended
-
-  SiteOriginAccessControl:
-    Type: AWS::CloudFront::OriginAccessControl
-    Properties:
-      OriginAccessControlConfig:
-        Name: !Sub '${AWS::StackName}-oac'
-        Description: CloudFront access to private site bucket
-        OriginAccessControlOriginType: s3
-        SigningBehavior: always
-        SigningProtocol: sigv4
-
-  SiteDistribution:
-    Type: AWS::CloudFront::Distribution
-    Properties:
-      DistributionConfig:
-        Enabled: true
-        DefaultRootObject: index.html
-        HttpVersion: http2and3
-        PriceClass: PriceClass_100
-        Origins:
-          - Id: SiteOrigin
-            DomainName: !GetAtt SiteBucket.RegionalDomainName
-            OriginAccessControlId: !GetAtt SiteOriginAccessControl.Id
-            S3OriginConfig:
-              OriginAccessIdentity: ''
-        DefaultCacheBehavior:
-          TargetOriginId: SiteOrigin
-          ViewerProtocolPolicy: redirect-to-https
-          Compress: true
-          AllowedMethods: [GET, HEAD, OPTIONS]
-          CachedMethods: [GET, HEAD]
-          ForwardedValues:
-            QueryString: false
-            Cookies:
-              Forward: none
-        CustomErrorResponses:
-          - ErrorCode: 403
-            ResponseCode: 200
-            ResponsePagePath: /index.html
-            ErrorCachingMinTTL: 0
-          - ErrorCode: 404
-            ResponseCode: 200
-            ResponsePagePath: /index.html
-            ErrorCachingMinTTL: 0
-        ViewerCertificate:
-          CloudFrontDefaultCertificate: true
 
   SiteBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -87,15 +44,94 @@ Resources:
       PolicyDocument:
         Version: '2012-10-17'
         Statement:
-          - Sid: AllowCloudFrontReadOnly
+          - Sid: AllowPublicStaticWebsiteRead
             Effect: Allow
-            Principal:
-              Service: cloudfront.amazonaws.com
+            Principal: '*'
             Action: s3:GetObject
             Resource: !Sub '${SiteBucket.Arn}/*'
-            Condition:
-              StringEquals:
-                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}'
+
+  DeployLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/x-stream-devsecops/${AWS::StackName}/deployments'
+      RetentionInDays: 7
+
+  DeploymentFailureAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-deploy-failure'
+      AlarmDescription: Alerts when a frontend deployment reports a failure metric
+      Namespace: XStream/DevSecOps
+      MetricName: DeploymentFailure
+      Dimensions:
+        - Name: Environment
+          Value: production
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+
+  DeploymentDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${AWS::StackName}-observability'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "XStream/DevSecOps", "DeploymentSuccess", "Environment", "production", { "stat": "Sum", "label": "Successful Deploys" } ],
+                  [ ".", "DeploymentFailure", ".", ".", { "stat": "Sum", "label": "Failed Deploys" } ],
+                  [ ".", "HighCriticalVulnerabilities", ".", ".", { "stat": "Maximum", "label": "High/Critical Vulns" } ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "period": 300,
+                "title": "CI/CD Deployments & Security Gate"
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/S3", "BucketSizeBytes", "BucketName", "${SiteBucket}", "StorageType", "StandardStorage", { "stat": "Average" } ],
+                  [ ".", "NumberOfObjects", ".", ".", ".", "AllStorageTypes", { "stat": "Average", "yAxis": "right" } ]
+                ],
+                "view": "singleValue",
+                "region": "${AWS::Region}",
+                "period": 86400,
+                "title": "Frontend S3 Bucket Storage"
+              }
+            },
+            {
+              "type": "log",
+              "x": 0,
+              "y": 6,
+              "width": 24,
+              "height": 6,
+              "properties": {
+                "query": "SOURCE '/x-stream-devsecops/${AWS::StackName}/deployments' | fields @timestamp, @message | sort @timestamp desc | limit 20",
+                "region": "${AWS::Region}",
+                "stacked": false,
+                "title": "Recent Deployment Events",
+                "view": "table"
+              }
+            }
+          ]
+        }
 
   GitHubDeployRole:
     Type: AWS::IAM::Role
@@ -114,7 +150,7 @@ Resources:
               StringLike:
                 token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOwner}/${GitHubRepository}:ref:refs/heads/main'
       Policies:
-        - PolicyName: DeployFrontendAssets
+        - PolicyName: DeployFrontendAssetsAndTelemetry
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -127,16 +163,32 @@ Resources:
                   - s3:DeleteObject
                 Resource: !Sub '${SiteBucket.Arn}/*'
               - Effect: Allow
-                Action: cloudfront:CreateInvalidation
-                Resource: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${SiteDistribution}'
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  - !GetAtt DeployLogGroup.Arn
+                  - !Sub '${DeployLogGroup.Arn}:*'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: XStream/DevSecOps
 
 Outputs:
   WebsiteUrl:
-    Description: CloudFront website URL
-    Value: !Sub 'https://${SiteDistribution.DomainName}'
+    Description: S3 static website URL
+    Value: !GetAtt SiteBucket.WebsiteURL
   BucketName:
     Value: !Ref SiteBucket
-  DistributionId:
-    Value: !Ref SiteDistribution
   GitHubDeployRoleArn:
     Value: !GetAtt GitHubDeployRole.Arn
+  LogGroupName:
+    Value: !Ref DeployLogGroup
+  DashboardName:
+    Value: !Ref DeploymentDashboard
+  DashboardUrl:
+    Description: CloudWatch observability dashboard URL
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${DeploymentDashboard}'
