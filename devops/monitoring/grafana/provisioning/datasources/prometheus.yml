@@ -1,9 +1,17 @@
+# Grafana provisioning schema version
 apiVersion: 1
 
+# Automatically register Prometheus as Grafana's default datasource on container boot
 datasources:
+  # Display name shown inside Grafana Explore and panel editors
   - name: Prometheus
+    # Built-in Prometheus plugin type
     type: prometheus
+    # Proxy queries through the Grafana backend container to reach http://prometheus:9090
     access: proxy
+    # Internal Docker network URL of the Prometheus service
     url: http://prometheus:9090
+    # Make Prometheus the default datasource for new panels
     isDefault: true
+    # Allow editing datasource settings in the Grafana UI if needed
     editable: true

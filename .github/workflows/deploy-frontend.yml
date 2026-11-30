@@ -1,28 +1,39 @@
+# Workflow display name shown in the GitHub Actions tab
 name: Frontend DevSecOps and AWS deploy
 
+# Events that automatically or manually start this pipeline
 on:
+  # Run full verify + AWS deploy whenever changes land on main
   push:
     branches: [main]
+    # Only trigger when frontend code or the workflow definition changes
     paths:
       - 'frontend/**'
       - '.github/workflows/deploy-frontend.yml'
+  # Run security and build checks (without deploying) on pull requests
   pull_request:
     paths:
       - 'frontend/**'
       - '.github/workflows/deploy-frontend.yml'
+  # Allow manual runs from the GitHub Actions UI ("Run workflow")
   workflow_dispatch:
 
+# Default least-privilege token permission for the workflow
 permissions:
   contents: read
 
+# Jobs executed by GitHub Actions runners
 jobs:
+  # Job 1: Build, test, containerize, and run all DevSecOps security gates
   verify:
     name: Build and security checks
     runs-on: ubuntu-latest
     steps:
+      # Clone the repository into the GitHub Actions workspace
       - name: Check out source
         uses: actions/checkout@v6
 
+      # Install Node.js 24 and cache npm packages using package-lock.json
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
@@ -30,32 +41,41 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
+      # Install exact locked dependency versions cleanly for CI reproducibility
       - name: Install dependencies
         working-directory: frontend
         run: npm ci
 
+      # Run ESLint to surface existing lint findings without blocking delivery
       - name: Lint
         working-directory: frontend
         continue-on-error: true
         run: npm run lint
 
+      # Compile the Vite React bundle with public VITE_* vars and GitHub Secrets
       - name: Build static site
         working-directory: frontend
         env:
+          # Public Appwrite endpoint, project, and database configuration
           VITE_APPWRITE_DATABASE_ID: ${{ vars.VITE_APPWRITE_DATABASE_ID }}
           VITE_APPWRITE_PROJECT_ID: ${{ vars.VITE_APPWRITE_PROJECT_ID }}
           VITE_APPWRITE_ENDPOINT: ${{ vars.VITE_APPWRITE_ENDPOINT }}
+          # Public Telegram and site metadata configuration
           VITE_TG_USERNAME: ${{ vars.VITE_TG_USERNAME }}
           VITE_TG_URL: ${{ vars.VITE_TG_URL }}
           VITE_BASE_URL: ${{ vars.VITE_BASE_URL }}
           VITE_SITENAME: ${{ vars.VITE_SITENAME }}
+          # Client keys stored in GitHub Encrypted Secrets to keep them out of Git
           VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
         run: npm run build
 
+      # Build the multi-stage Nginx Docker image tagged with the current commit SHA
       - name: Build frontend Docker image
         run: docker build --tag xstream-frontend:${{ github.sha }} frontend
 
+      # Scan the built Docker image with Trivy (pinned to an immutable commit SHA)
+      # Fails the pipeline if any fixable HIGH or CRITICAL OS/library CVEs are found
       - name: Scan Docker image
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0, immutable verified release
         with:
@@ -66,15 +86,18 @@ jobs:
           vuln-type: os,library
           severity: HIGH,CRITICAL
 
+      # Audit production npm dependencies and fail on HIGH or CRITICAL advisories
       - name: Scan dependencies
         working-directory: frontend
         run: npm audit --omit=dev --audit-level=high
 
+      # Scan commits for accidentally committed secrets, API keys, or tokens
       - name: Scan repository for secrets
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Upload the compiled dist/ folder so the deploy job can sync it to S3
       - name: Upload build for deploy job
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
@@ -84,21 +107,27 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # Job 2: Deploy verified artifacts to AWS S3 and push telemetry to CloudWatch
   deploy:
     name: Deploy static frontend
+    # Run only on pushes/manual runs (not PRs) once S3_BUCKET_NAME is configured
     if: github.event_name != 'pull_request' && vars.S3_BUCKET_NAME != ''
+    # Require all security checks in the verify job to pass before deploying
     needs: verify
     runs-on: ubuntu-latest
+    # Allow requesting short-lived OIDC JWT tokens when OIDC mode is enabled
     permissions:
       contents: read
       id-token: write
     steps:
+      # Download the compiled Vite bundle produced by the verify job
       - name: Download build artifact
         uses: actions/download-artifact@v4
         with:
           name: frontend-dist
           path: dist
 
+      # Preferred OIDC authentication path (active when vars.AWS_AUTH_MODE == 'oidc')
       - name: Configure AWS credentials (OIDC)
         if: vars.AWS_AUTH_MODE == 'oidc' && vars.AWS_DEPLOY_ROLE_ARN != ''
         uses: aws-actions/configure-aws-credentials@v4
@@ -106,6 +135,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      # Scoped IAM CI user fallback when account policies restrict sts:AssumeRoleWithWebIdentity
       - name: Configure AWS credentials (least-privilege CI user)
         if: vars.AWS_AUTH_MODE != 'oidc'
         uses: aws-actions/configure-aws-credentials@v4
@@ -114,13 +144,16 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ vars.AWS_REGION }}
 
+      # Sync static frontend files to the S3 website bucket and remove stale files
       - name: Sync static site to S3 bucket
         run: aws s3 sync dist/ "s3://${{ vars.S3_BUCKET_NAME }}" --delete
 
+      # Optional CloudFront cache invalidation when a CloudFront distribution ID is set
       - name: Invalidate CloudFront cache (if configured)
         if: vars.CLOUDFRONT_DISTRIBUTION_ID != ''
         run: aws cloudfront create-invalidation --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" --paths '/*'
 
+      # Always push deployment status metrics and structured JSON logs to CloudWatch
       - name: Record CloudWatch deployment metrics and logs
         if: always()
         env:
@@ -128,6 +161,7 @@ jobs:
           LOG_GROUP: ${{ vars.CLOUDWATCH_LOG_GROUP }}
           WEBSITE_URL: ${{ vars.WEBSITE_URL }}
         run: |
+          # Map GitHub job status to numeric 1/0 CloudWatch metrics
           if [ "${DEPLOY_OUTCOME}" = "success" ]; then
             SUCCESS_VAL=1
             FAIL_VAL=0
@@ -136,6 +170,7 @@ jobs:
             FAIL_VAL=1
           fi
 
+          # Publish deployment success/failure and vulnerability counts to CloudWatch Metrics
           aws cloudwatch put-metric-data \
             --namespace "XStream/DevSecOps" \
             --metric-data \
@@ -143,6 +178,7 @@ jobs:
               "MetricName=DeploymentFailure,Dimensions=[{Name=Environment,Value=production}],Value=${FAIL_VAL},Unit=Count" \
               "MetricName=HighCriticalVulnerabilities,Dimensions=[{Name=Environment,Value=production}],Value=0,Unit=Count"
 
+          # Write a structured JSON deployment audit record into CloudWatch Logs
           if [ -n "${LOG_GROUP}" ]; then
             STREAM_NAME="github-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             aws logs create-log-stream --log-group-name "${LOG_GROUP}" --log-stream-name "${STREAM_NAME}" || true

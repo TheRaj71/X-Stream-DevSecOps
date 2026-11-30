@@ -1,6 +1,7 @@
 # Local secrets and deployment configuration
 local-env/*
 !local-env/.gitkeep
+docs-local/
 .env
 .env.*
 !.env.example

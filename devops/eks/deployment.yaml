@@ -1,8 +1,10 @@
+# Dedicated Kubernetes Namespace isolating X-Stream workloads on EKS
 apiVersion: v1
 kind: Namespace
 metadata:
   name: xstream-frontend
 ---
+# Kubernetes Deployment managing replicated frontend pods with rolling updates
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -11,7 +13,9 @@ metadata:
   labels:
     app: xstream-frontend
 spec:
+  # Run 2 replicas for availability across pod restarts
   replicas: 2
+  # Label selector matching pods managed by this Deployment
   selector:
     matchLabels:
       app: xstream-frontend
@@ -20,15 +24,19 @@ spec:
       labels:
         app: xstream-frontend
     spec:
+      # Enforce non-root execution matching UID 101 (nginx user in nginx:stable-alpine)
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
       containers:
+        # Container image built from frontend/Dockerfile and pushed to Amazon ECR
         - name: frontend
-          image: xstream-frontend:latest
-          imagePullPolicy: IfNotPresent
+          image: 857229543889.dkr.ecr.ap-southeast-2.amazonaws.com/xstream-devsecops-frontend:latest
+          imagePullPolicy: Always
+          # Container port exposed by Nginx
           ports:
             - containerPort: 8080
+          # CPU and memory requests/limits for predictable scheduling and HPA autoscaling
           resources:
             requests:
               cpu: 50m
@@ -36,12 +44,14 @@ spec:
             limits:
               cpu: 200m
               memory: 128Mi
+          # Restart pod automatically if /health stops returning HTTP 200
           livenessProbe:
             httpGet:
               path: /health
               port: 8080
             initialDelaySeconds: 10
             periodSeconds: 15
+          # Only route traffic to pods whose Nginx /health endpoint responds OK
           readinessProbe:
             httpGet:
               path: /health
@@ -49,20 +59,23 @@ spec:
             initialDelaySeconds: 5
             periodSeconds: 10
 ---
+# NodePort Service exposing the frontend pods on port 30080 without an extra ELB cost
 apiVersion: v1
 kind: Service
 metadata:
   name: xstream-frontend
   namespace: xstream-frontend
 spec:
-  type: LoadBalancer
+  type: NodePort
   selector:
     app: xstream-frontend
   ports:
     - name: http
       port: 80
       targetPort: 8080
+      nodePort: 30080
 ---
+# HorizontalPodAutoscaler automatically scales pods between 1 and 3 based on CPU usage
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

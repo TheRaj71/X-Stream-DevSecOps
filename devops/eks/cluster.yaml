@@ -1,21 +1,29 @@
-# Short-lived demo EKS cluster configuration (ap-southeast-2).
+# eksctl declarative cluster specification for short-lived EKS demos in Sydney
 # Note: EKS control plane incurs ~$0.10/hr (~$73/month) plus EC2 worker charges.
-# Create only for live demonstration and delete afterward with:
-#   eksctl delete cluster -f devops/eks/cluster.yaml
+# Delete after demo with: aws cloudformation delete-stack --stack-name X-Stream-DevSecOps-eks --region ap-southeast-2
 
+# eksctl configuration API version
 apiVersion: eksctl.io/v1alpha5
+# Resource kind expected by eksctl
 kind: ClusterConfig
 
+# Cluster name, AWS region, and Kubernetes control plane version
 metadata:
   name: x-stream-devsecops-demo
   region: ap-southeast-2
   version: "1.31"
 
+# Managed EC2 worker node pools attached to the EKS control plane
 managedNodeGroups:
+  # Single minimal Spot node group for low-cost student presentation
   - name: frontend-ng
+    # 2 vCPU, 2 GiB RAM instance supporting system + app pods
     instanceType: t3.small
+    # Start with 1 node and allow scaling up to 2
     desiredCapacity: 1
     minSize: 1
     maxSize: 2
+    # Use EC2 Spot capacity to minimize worker hourly cost
     spot: true
+    # Root EBS volume size in GiB
     volumeSize: 20

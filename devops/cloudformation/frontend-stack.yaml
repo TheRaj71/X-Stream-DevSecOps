@@ -1,45 +1,60 @@
+# CloudFormation template format version
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Low-cost S3 static website hosting, CloudWatch observability, and GitHub Actions OIDC deployment role.
+# Summary of what this Infrastructure-as-Code stack provisions
+Description: Low-cost S3 static website hosting, HTTPS API Gateway proxy, CloudWatch observability, and CI/CD deployment identities.
 
+# Stack input parameters passed during deployment
 Parameters:
+  # GitHub username or organization that owns the standalone DevSecOps repo
   GitHubOwner:
     Type: String
     Description: GitHub user or organization that owns the standalone repository.
+  # Repository name used to scope the OIDC trust condition
   GitHubRepository:
     Type: String
     Description: Standalone GitHub repository name.
 
+# AWS resources managed as code by CloudFormation
 Resources:
+  # IAM OIDC identity provider trusting GitHub Actions JWT tokens
   GitHubOidcProvider:
     Type: AWS::IAM::OIDCProvider
     Properties:
       Url: https://token.actions.githubusercontent.com
       ClientIdList:
         - sts.amazonaws.com
+      # Current DigiCert + Let's Encrypt / ISRG root & intermediate certificate thumbprints
       ThumbprintList:
         - 6938fd4d98bab03faadb97b34396831e3780aea1
         - 1b511abead59c6ce207077c0bf0e0043b1382612
         - ab9d0263244dd0326eb67015705a667e79cfe998
         - cabd2a79a1076a31f21d253635cb039d4329a5e8
 
+  # Globally unique S3 bucket configured for React SPA static website hosting
   SiteBucket:
     Type: AWS::S3::Bucket
     Properties:
+      # Lowercase deterministic bucket name scoped by account ID and region
       BucketName: !Sub 'x-stream-devsecops-${AWS::AccountId}-${AWS::Region}-site'
+      # Block ACLs while allowing a public-read bucket policy for static website serving
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
         BlockPublicPolicy: false
         IgnorePublicAcls: true
         RestrictPublicBuckets: false
+      # Disable legacy S3 ACLs in favor of bucket-owner-enforced permissions
       OwnershipControls:
         Rules:
           - ObjectOwnership: BucketOwnerEnforced
+      # Serve index.html for both root requests and React Router client-side routes
       WebsiteConfiguration:
         IndexDocument: index.html
         ErrorDocument: index.html
+      # Keep versioning suspended to avoid extra S3 storage costs
       VersioningConfiguration:
         Status: Suspended
 
+  # Public read-only S3 bucket policy permitting browsers to fetch static assets
   SiteBucketPolicy:
     Type: AWS::S3::BucketPolicy
     Properties:
@@ -53,12 +68,15 @@ Resources:
             Action: s3:GetObject
             Resource: !Sub '${SiteBucket.Arn}/*'
 
+  # CloudWatch Log Group storing structured JSON deployment records from GitHub Actions
   DeployLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
       LogGroupName: !Sub '/x-stream-devsecops/${AWS::StackName}/deployments'
+      # Automatically expire logs after 7 days to stay within Free Tier storage
       RetentionInDays: 7
 
+  # CloudWatch Alarm triggering if any CI deployment reports DeploymentFailure >= 1
   DeploymentFailureAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
@@ -76,6 +94,7 @@ Resources:
       ComparisonOperator: GreaterThanOrEqualToThreshold
       TreatMissingData: notBreaching
 
+  # CloudWatch Dashboard visualizing CI/CD deployments, S3 storage, and recent deploy logs
   DeploymentDashboard:
     Type: AWS::CloudWatch::Dashboard
     Properties:
@@ -136,6 +155,7 @@ Resources:
           ]
         }
 
+  # IAM Role for OIDC-based GitHub Actions deployments (when account SCP permits WebIdentity)
   GitHubDeployRole:
     Type: AWS::IAM::Role
     Properties:
@@ -180,6 +200,7 @@ Resources:
                   StringEquals:
                     cloudwatch:namespace: XStream/DevSecOps
 
+  # Least-privilege IAM CI user scoped strictly to SiteBucket, DeployLogGroup, and XStream/DevSecOps metrics
   GitHubCiDeployUser:
     Type: AWS::IAM::User
     Properties:
@@ -212,12 +233,14 @@ Resources:
                   StringEquals:
                     cloudwatch:namespace: XStream/DevSecOps
 
+  # API Gateway v2 HTTP API providing managed HTTPS in front of the HTTP-only S3 website endpoint
   SiteHttpsApi:
     Type: AWS::ApiGatewayV2::Api
     Properties:
       Name: !Sub '${AWS::StackName}-https-proxy'
       ProtocolType: HTTP
 
+  # Root integration serving index.html when visitors request '/'
   SiteHttpsRootIntegration:
     Type: AWS::ApiGatewayV2::Integration
     Properties:
@@ -227,6 +250,7 @@ Resources:
       IntegrationUri: !Sub '${SiteBucket.WebsiteURL}/index.html'
       PayloadFormatVersion: '1.0'
 
+  # Proxy integration forwarding asset and SPA paths directly to the S3 website bucket
   SiteHttpsProxyIntegration:
     Type: AWS::ApiGatewayV2::Integration
     Properties:
@@ -238,6 +262,7 @@ Resources:
       RequestParameters:
         overwrite:path: $request.path
 
+  # Route mapping HTTPS GET / to the S3 index document
   SiteHttpsRootRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -245,6 +270,7 @@ Resources:
       RouteKey: 'GET /'
       Target: !Sub 'integrations/${SiteHttpsRootIntegration}'
 
+  # Catch-all route mapping HTTPS GET /{proxy+} to S3 assets and SPA routes
   SiteHttpsProxyRoute:
     Type: AWS::ApiGatewayV2::Route
     Properties:
@@ -252,6 +278,7 @@ Resources:
       RouteKey: 'GET /{proxy+}'
       Target: !Sub 'integrations/${SiteHttpsProxyIntegration}'
 
+  # Default auto-deployed stage exposing the root execute-api HTTPS URL without a stage suffix
   SiteHttpsStage:
     Type: AWS::ApiGatewayV2::Stage
     Properties:
@@ -259,6 +286,7 @@ Resources:
       StageName: '$default'
       AutoDeploy: true
 
+# Stack outputs referenced by GitHub Actions variables and console links
 Outputs:
   WebsiteUrl:
     Description: S3 static website URL

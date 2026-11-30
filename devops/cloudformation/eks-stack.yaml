@@ -1,0 +1,114 @@
+# CloudFormation template version recognized by AWS
+AWSTemplateFormatVersion: '2010-09-09'
+# Short-lived AWS EKS cluster + ECR repository for Kubernetes deployment demos
+Description: AWS ECR repository and EKS cluster with a 1-node spot managed node group in ap-southeast-2.
+
+# Input parameters defining the network subnets and cluster size
+Parameters:
+  # First public subnet in ap-southeast-2a (EKS requires at least 2 AZs)
+  SubnetId1:
+    Type: AWS::EC2::Subnet::Id
+    Default: subnet-047a7792aecb88e0c
+  # Second public subnet in ap-southeast-2b
+  SubnetId2:
+    Type: AWS::EC2::Subnet::Id
+    Default: subnet-0cdf6d3302d63bcec
+  # Kubernetes control plane version
+  KubernetesVersion:
+    Type: String
+    Default: '1.31'
+  # Node instance type (2 GiB RAM supports system pods plus app pods)
+  NodeInstanceType:
+    Type: String
+    Default: t3.small
+
+# AWS resources created for ECR and EKS
+Resources:
+  # Private Amazon ECR repository storing scanned Docker images of the frontend
+  FrontendEcrRepository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: x-stream-devsecops-frontend
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  # IAM service role assumed by the AWS EKS control plane
+  EksClusterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-cluster-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: eks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEKSClusterPolicy'
+
+  # IAM instance role assumed by EC2 worker nodes in the EKS node group
+  EksNodeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-node-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEKSWorkerNodePolicy'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEKS_CNI_Policy'
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/AmazonEC2ContainerRegistryReadOnly'
+
+  # Managed Kubernetes control plane ($0.10/hr while active; delete stack after demo)
+  EksCluster:
+    Type: AWS::EKS::Cluster
+    Properties:
+      Name: x-stream-devsecops-demo
+      Version: !Ref KubernetesVersion
+      RoleArn: !GetAtt EksClusterRole.Arn
+      ResourcesVpcConfig:
+        SubnetIds:
+          - !Ref SubnetId1
+          - !Ref SubnetId2
+        EndpointPublicAccess: true
+        EndpointPrivateAccess: false
+
+  # Managed EC2 worker node group using Spot pricing to minimize compute cost
+  EksNodeGroup:
+    Type: AWS::EKS::Nodegroup
+    DependsOn: EksCluster
+    Properties:
+      ClusterName: !Ref EksCluster
+      NodegroupName: x-stream-demo-ng
+      NodeRole: !GetAtt EksNodeRole.Arn
+      Subnets:
+        - !Ref SubnetId1
+        - !Ref SubnetId2
+      InstanceTypes:
+        - !Ref NodeInstanceType
+      CapacityType: SPOT
+      DiskSize: 20
+      ScalingConfig:
+        MinSize: 1
+        MaxSize: 2
+        DesiredSize: 1
+
+# Outputs used to push images to ECR and connect kubectl to the cluster
+Outputs:
+  EcrRepositoryUri:
+    Description: Amazon ECR repository URI for frontend container images
+    Value: !GetAtt FrontendEcrRepository.RepositoryUri
+  EksClusterName:
+    Description: AWS EKS cluster name for aws eks update-kubeconfig
+    Value: !Ref EksCluster
+  EksClusterEndpoint:
+    Description: Kubernetes API server endpoint
+    Value: !GetAtt EksCluster.Endpoint
+  EksClusterSecurityGroupId:
+    Description: Cluster security group ID (open NodePort 30080 if using NodePort)
+    Value: !GetAtt EksCluster.ClusterSecurityGroupId

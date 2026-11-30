@@ -1,11 +1,20 @@
+# Grafana dashboard provisioning schema version
 apiVersion: 1
 
+# Automatically load dashboard JSON files from disk into Grafana on startup
 providers:
+  # Provider identifier
   - name: 'X-Stream Dashboards'
+    # Default Grafana organization ID
     orgId: 1
+    # Folder name created inside the Grafana Dashboards menu
     folder: 'X-Stream DevSecOps'
+    # Read dashboard definitions from mounted files
     type: file
+    # Allow deleting dashboards from the UI if desired
     disableDeletion: false
+    # Allow editing panels live in the Grafana UI
     editable: true
+    # Directory inside the container where JSON dashboards are mounted
     options:
       path: /var/lib/grafana/dashboards

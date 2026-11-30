@@ -1,0 +1,319 @@
+# CloudFormation template version recognized by AWS
+AWSTemplateFormatVersion: '2010-09-09'
+# Human-readable description shown in the AWS CloudFormation console
+Description: Free-tier-eligible EC2 host running Dockerized Frontend, Nginx Exporter, Prometheus, and Grafana in ap-southeast-2.
+
+# Input parameters so VPC/subnets/AMI/bucket can be customized without editing resources
+Parameters:
+  # Default VPC ID in ap-southeast-2 where the EC2 instance will launch
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Default: vpc-01bb6a5c9c404afed
+  # Public subnet ID in ap-southeast-2a so the instance gets a public IPv4 address
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Default: subnet-047a7792aecb88e0c
+  # Latest Amazon Linux 2023 x86_64 AMI in ap-southeast-2
+  AmiId:
+    Type: AWS::EC2::Image::Id
+    Default: ami-0df4a32278e014e45
+  # Free-tier-eligible micro instance type (2 vCPU, 1 GiB RAM)
+  InstanceType:
+    Type: String
+    Default: t3.micro
+  # Existing S3 bucket containing the built Vite frontend files
+  SiteBucketName:
+    Type: String
+    Default: x-stream-devsecops-857229543889-ap-southeast-2-site
+
+# AWS resources provisioned by this stack
+Resources:
+  # Security group opening only the web, Prometheus, and Grafana ports
+  MonitoringSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow HTTP access to Frontend (8080), Prometheus (9090), and Grafana (3000)
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        # Public access to the Dockerized Nginx frontend container
+        - IpProtocol: tcp
+          FromPort: 8080
+          ToPort: 8080
+          CidrIp: 0.0.0.0/0
+        # Public access to Prometheus UI and targets page
+        - IpProtocol: tcp
+          FromPort: 9090
+          ToPort: 9090
+          CidrIp: 0.0.0.0/0
+        # Public access to Grafana dashboards
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          CidrIp: 0.0.0.0/0
+
+  # IAM role allowing EC2 to read built static assets from the project S3 bucket
+  MonitoringInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}-ec2-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadFrontendS3Bucket
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${SiteBucketName}'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub 'arn:${AWS::Partition}:s3:::${SiteBucketName}/*'
+
+  # Instance profile binding the IAM role to the EC2 instance
+  MonitoringInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref MonitoringInstanceRole
+
+  # EC2 instance booting Docker Compose with Frontend, Exporter, Prometheus, and Grafana
+  MonitoringInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref AmiId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref MonitoringInstanceProfile
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          SubnetId: !Ref SubnetId
+          GroupSet:
+            - !Ref MonitoringSecurityGroup
+      Tags:
+        - Key: Name
+          Value: !Sub '${AWS::StackName}-host'
+      # Cloud-init boot script installing Docker and starting all 4 monitoring/app containers
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          set -euxo pipefail
+
+          # Add a 1 GiB swapfile so t3.micro stays stable while running 4 containers
+          dd if=/dev/zero of=/swapfile bs=128M count=8
+          chmod 600 /swapfile
+          mkswap /swapfile
+          swapon /swapfile
+          echo '/swapfile swap swap defaults 0 0' >> /etc/fstab
+
+          # Install Docker and Compose plugin on Amazon Linux 2023
+          dnf update -y
+          dnf install -y docker
+          systemctl enable --now docker
+
+          # Install Docker Compose v2 CLI plugin
+          mkdir -p /usr/local/lib/docker/cli-plugins
+          curl -SL "https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64" -o /usr/local/lib/docker/cli-plugins/docker-compose
+          chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+
+          # Create working directories for static site, Nginx, Prometheus, and Grafana
+          mkdir -p /opt/xstream/html /opt/xstream/grafana/provisioning/datasources /opt/xstream/grafana/provisioning/dashboards /opt/xstream/grafana/dashboards
+
+          # Sync latest Vite build artifacts from the project S3 bucket
+          aws s3 sync "s3://${SiteBucketName}" /opt/xstream/html --region "${AWS::Region}"
+
+          # Write Nginx config serving the React SPA and internal /nginx_status metrics
+          cat <<'EOF' > /opt/xstream/nginx.conf
+          server {
+              listen 8080;
+              server_name _;
+              root /usr/share/nginx/html;
+              index index.html;
+
+              location / {
+                  try_files $uri $uri/ /index.html;
+              }
+
+              location /health {
+                  access_log off;
+                  default_type text/plain;
+                  return 200 'ok';
+              }
+
+              location /nginx_status {
+                  stub_status;
+                  access_log off;
+                  allow 127.0.0.1;
+                  allow 10.0.0.0/8;
+                  allow 172.16.0.0/12;
+                  allow 192.168.0.0/16;
+                  deny all;
+              }
+          }
+          EOF
+
+          # Write Prometheus scrape configuration for self-monitoring and Nginx exporter
+          cat <<'EOF' > /opt/xstream/prometheus.yml
+          global:
+            scrape_interval: 15s
+            evaluation_interval: 15s
+
+          scrape_configs:
+            - job_name: 'prometheus'
+              static_configs:
+                - targets: ['localhost:9090']
+
+            - job_name: 'xstream-frontend-nginx'
+              static_configs:
+                - targets: ['nginx-exporter:9113']
+          EOF
+
+          # Auto-provision Prometheus as the default Grafana datasource
+          cat <<'EOF' > /opt/xstream/grafana/provisioning/datasources/prometheus.yml
+          apiVersion: 1
+          datasources:
+            - name: Prometheus
+              type: prometheus
+              access: proxy
+              url: http://prometheus:9090
+              isDefault: true
+              editable: true
+          EOF
+
+          # Auto-provision the Grafana dashboard folder
+          cat <<'EOF' > /opt/xstream/grafana/provisioning/dashboards/dashboards.yml
+          apiVersion: 1
+          providers:
+            - name: 'X-Stream Dashboards'
+              orgId: 1
+              folder: 'X-Stream DevSecOps'
+              type: file
+              disableDeletion: false
+              editable: true
+              options:
+                path: /var/lib/grafana/dashboards
+          EOF
+
+          # Write the pre-built X-Stream Frontend & Nginx Observability Grafana dashboard
+          cat <<'EOF' > /opt/xstream/grafana/dashboards/xstream-overview.json
+          {
+            "title": "X-Stream Frontend & Nginx Observability",
+            "uid": "xstream-devsecops-overview",
+            "schemaVersion": 39,
+            "version": 1,
+            "refresh": "10s",
+            "panels": [
+              {
+                "id": 1,
+                "type": "stat",
+                "title": "Frontend Nginx Up",
+                "gridPos": { "h": 4, "w": 6, "x": 0, "y": 0 },
+                "targets": [{ "expr": "nginx_up", "refId": "A" }]
+              },
+              {
+                "id": 2,
+                "type": "stat",
+                "title": "Active Connections",
+                "gridPos": { "h": 4, "w": 6, "x": 6, "y": 0 },
+                "targets": [{ "expr": "nginx_connections_active", "refId": "A" }]
+              },
+              {
+                "id": 3,
+                "type": "stat",
+                "title": "Total HTTP Requests",
+                "gridPos": { "h": 4, "w": 12, "x": 12, "y": 0 },
+                "targets": [{ "expr": "nginx_http_requests_total", "refId": "A" }]
+              },
+              {
+                "id": 4,
+                "type": "timeseries",
+                "title": "Request Rate (req/s)",
+                "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+                "targets": [{ "expr": "rate(nginx_http_requests_total[1m])", "legendFormat": "req/s", "refId": "A" }]
+              },
+              {
+                "id": 5,
+                "type": "timeseries",
+                "title": "Nginx Connections by State",
+                "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+                "targets": [
+                  { "expr": "nginx_connections_reading", "legendFormat": "reading", "refId": "A" },
+                  { "expr": "nginx_connections_writing", "legendFormat": "writing", "refId": "B" },
+                  { "expr": "nginx_connections_waiting", "legendFormat": "waiting", "refId": "C" }
+                ]
+              }
+            ]
+          }
+          EOF
+
+          # Write Docker Compose file running Frontend, Nginx Exporter, Prometheus, and Grafana
+          cat <<'EOF' > /opt/xstream/docker-compose.yml
+          services:
+            frontend:
+              image: nginx:stable-alpine
+              volumes:
+                - /opt/xstream/html:/usr/share/nginx/html:ro
+                - /opt/xstream/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+              ports:
+                - "8080:8080"
+              restart: unless-stopped
+
+            nginx-exporter:
+              image: nginx/nginx-prometheus-exporter:1.3.0
+              command:
+                - "--nginx.scrape-uri=http://frontend:8080/nginx_status"
+              depends_on:
+                - frontend
+              ports:
+                - "9113:9113"
+              restart: unless-stopped
+
+            prometheus:
+              image: prom/prometheus:v2.55.1
+              volumes:
+                - /opt/xstream/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+              ports:
+                - "9090:9090"
+              depends_on:
+                - nginx-exporter
+              restart: unless-stopped
+
+            grafana:
+              image: grafana/grafana:11.3.0
+              environment:
+                - GF_AUTH_ANONYMOUS_ENABLED=true
+                - GF_AUTH_ANONYMOUS_ORG_ROLE=Viewer
+                - GF_USERS_ALLOW_SIGN_UP=false
+              volumes:
+                - /opt/xstream/grafana/provisioning:/etc/grafana/provisioning:ro
+                - /opt/xstream/grafana/dashboards:/var/lib/grafana/dashboards:ro
+              ports:
+                - "3000:3000"
+              depends_on:
+                - prometheus
+              restart: unless-stopped
+          EOF
+
+          # Start all monitoring and frontend containers in detached mode
+          cd /opt/xstream
+          docker compose up -d
+
+# Stack outputs printed after creation for easy access to live URLs
+Outputs:
+  PublicIp:
+    Description: Public IPv4 address of the monitoring EC2 host
+    Value: !GetAtt MonitoringInstance.PublicIp
+  GrafanaUrl:
+    Description: Live Grafana dashboard URL
+    Value: !Sub 'http://${MonitoringInstance.PublicIp}:3000'
+  PrometheusUrl:
+    Description: Live Prometheus targets and query URL
+    Value: !Sub 'http://${MonitoringInstance.PublicIp}:9090'
+  DockerFrontendUrl:
+    Description: Live Dockerized Nginx frontend URL
+    Value: !Sub 'http://${MonitoringInstance.PublicIp}:8080'

@@ -1,7 +1,13 @@
+# Exclude local host dependencies so Docker builds use clean npm ci inside the container
 node_modules
+# Exclude any previous local build output before Stage 1 builds fresh assets
 dist
+# Exclude local secret/env files so secrets are never baked into Docker image layers
 .env
 .env.*
+# Keep example env template available if present
 !.env.example
+# Exclude local log files from the Docker build context
 *.log
+# Exclude Git metadata to keep the Docker build context small and fast
 .git

@@ -1,12 +1,18 @@
+# Global Prometheus timing settings applied across all scrape jobs
 global:
+  # Fetch metrics from each target every 15 seconds
   scrape_interval: 15s
+  # Evaluate recording/alerting rules every 15 seconds
   evaluation_interval: 15s
 
+# List of metric endpoints Prometheus scrapes automatically
 scrape_configs:
+  # Job 1: Prometheus scrapes its own /metrics endpoint for health and TSDB telemetry
   - job_name: 'prometheus'
     static_configs:
       - targets: ['localhost:9090']
 
+  # Job 2: Scrapes Nginx metrics exposed by nginx-prometheus-exporter on port 9113
   - job_name: 'xstream-frontend-nginx'
     static_configs:
       - targets: ['nginx-exporter:9113']

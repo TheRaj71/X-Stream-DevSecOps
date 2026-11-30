@@ -1,6 +1,9 @@
+// Declarative Jenkins Pipeline mirroring the DevSecOps build, scan, and AWS deploy flow
 pipeline {
+  // Execute stages on any available Jenkins agent with Node, Docker, Trivy, and AWS CLI
   agent any
 
+  // Pipeline-wide environment variables targeting the Sydney AWS stack
   environment {
     AWS_DEFAULT_REGION = 'ap-southeast-2'
     S3_BUCKET_NAME     = 'x-stream-devsecops-857229543889-ap-southeast-2-site'
@@ -9,6 +12,7 @@ pipeline {
   }
 
   stages {
+    // Stage 1: Install locked npm dependencies and run ESLint report (non-blocking)
     stage('Install & Lint') {
       steps {
         dir('frontend') {
@@ -18,6 +22,7 @@ pipeline {
       }
     }
 
+    // Stage 2: Compile the Vite React production bundle into frontend/dist
     stage('Build Frontend') {
       steps {
         dir('frontend') {
@@ -26,6 +31,7 @@ pipeline {
       }
     }
 
+    // Stage 3: Build the Docker image and fail if Trivy detects fixable HIGH/CRITICAL CVEs
     stage('Docker Build & Trivy Scan') {
       steps {
         sh "docker build -t ${IMAGE_TAG} frontend"
@@ -33,6 +39,7 @@ pipeline {
       }
     }
 
+    // Stage 4: Run npm production dependency audit and Gitleaks secret detection
     stage('Dependency & Secret Scans') {
       steps {
         dir('frontend') {
@@ -42,16 +49,20 @@ pipeline {
       }
     }
 
+    // Stage 5: Deploy verified static build to S3 and emit CloudWatch telemetry (main branch only)
     stage('Deploy to AWS S3 & CloudWatch') {
       when {
         branch 'main'
       }
       steps {
+        // Inject AWS credentials securely from Jenkins Credentials Store (ID: aws-xstream-ci)
         withCredentials([[
           $class: 'AmazonWebServicesCredentialsBinding',
           credentialsId: 'aws-xstream-ci'
         ]]) {
+          // Sync static files to S3 and delete stale artifacts
           sh 'aws s3 sync frontend/dist/ "s3://${S3_BUCKET_NAME}" --delete'
+          // Record successful deployment count in AWS CloudWatch
           sh '''
             aws cloudwatch put-metric-data \
               --namespace "XStream/DevSecOps" \
