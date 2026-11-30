@@ -127,6 +127,11 @@ jobs:
           name: frontend-dist
           path: dist
 
+      # Check out repo only if pushing the Docker image to ECR
+      - name: Check out source for ECR push
+        if: vars.ECR_REPOSITORY_URI != ''
+        uses: actions/checkout@v6
+
       # Preferred OIDC authentication path (active when vars.AWS_AUTH_MODE == 'oidc')
       - name: Configure AWS credentials (OIDC)
         if: vars.AWS_AUTH_MODE == 'oidc' && vars.AWS_DEPLOY_ROLE_ARN != ''
@@ -147,6 +152,26 @@ jobs:
       # Sync static frontend files to the S3 website bucket and remove stale files
       - name: Sync static site to S3 bucket
         run: aws s3 sync dist/ "s3://${{ vars.S3_BUCKET_NAME }}" --delete
+
+      # Build and push the verified runtime image (serving dist/) to Amazon ECR for EKS
+      - name: Push Nginx image to Amazon ECR
+        if: vars.ECR_REPOSITORY_URI != ''
+        run: |
+          ECR_REGISTRY="${{ vars.ECR_REPOSITORY_URI }}"
+          ECR_REGISTRY="${ECR_REGISTRY%%/*}"
+          aws ecr get-login-password --region "${{ vars.AWS_REGION }}" | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
+          cat <<'EOF' > /tmp/Dockerfile.ecr
+          FROM nginx:stable-alpine
+          RUN apk upgrade --no-cache
+          COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
+          COPY dist /usr/share/nginx/html
+          EXPOSE 8080
+          USER nginx
+          CMD ["nginx", "-g", "daemon off;"]
+          EOF
+          docker build -f /tmp/Dockerfile.ecr -t "${{ vars.ECR_REPOSITORY_URI }}:latest" -t "${{ vars.ECR_REPOSITORY_URI }}:${{ github.sha }}" .
+          docker push "${{ vars.ECR_REPOSITORY_URI }}:latest"
+          docker push "${{ vars.ECR_REPOSITORY_URI }}:${{ github.sha }}"
 
       # Optional CloudFront cache invalidation when a CloudFront distribution ID is set
       - name: Invalidate CloudFront cache (if configured)

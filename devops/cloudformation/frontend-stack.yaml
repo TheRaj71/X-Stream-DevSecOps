@@ -155,6 +155,51 @@ Resources:
           ]
         }
 
+  # Shared least-privilege IAM policy scoped to S3 bucket, CloudWatch Logs/Metrics, and ECR image push
+  DeployFrontendAssetsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: !Sub '${AWS::StackName}-deploy-policy'
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: s3:ListBucket
+            Resource: !GetAtt SiteBucket.Arn
+          - Effect: Allow
+            Action:
+              - s3:PutObject
+              - s3:DeleteObject
+            Resource: !Sub '${SiteBucket.Arn}/*'
+          - Effect: Allow
+            Action:
+              - logs:CreateLogStream
+              - logs:PutLogEvents
+              - logs:DescribeLogStreams
+            Resource:
+              - !GetAtt DeployLogGroup.Arn
+              - !Sub '${DeployLogGroup.Arn}:*'
+          - Effect: Allow
+            Action: cloudwatch:PutMetricData
+            Resource: '*'
+            Condition:
+              StringEquals:
+                cloudwatch:namespace: XStream/DevSecOps
+          # Allow GitHub Actions to authenticate to Amazon ECR in this account
+          - Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          # Allow pushing the Trivy-scanned frontend image to our ECR repository
+          - Effect: Allow
+            Action:
+              - ecr:BatchCheckLayerAvailability
+              - ecr:CompleteLayerUpload
+              - ecr:InitiateLayerUpload
+              - ecr:PutImage
+              - ecr:UploadLayerPart
+              - ecr:BatchGetImage
+            Resource: !Sub 'arn:${AWS::Partition}:ecr:${AWS::Region}:${AWS::AccountId}:repository/x-stream-devsecops-frontend'
+
   # IAM Role for OIDC-based GitHub Actions deployments (when account SCP permits WebIdentity)
   GitHubDeployRole:
     Type: AWS::IAM::Role
@@ -172,66 +217,16 @@ Resources:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
               StringLike:
                 token.actions.githubusercontent.com:sub: !Sub 'repo:${GitHubOwner}/${GitHubRepository}:ref:refs/heads/main'
-      Policies:
-        - PolicyName: DeployFrontendAssetsAndTelemetry
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action: s3:ListBucket
-                Resource: !GetAtt SiteBucket.Arn
-              - Effect: Allow
-                Action:
-                  - s3:PutObject
-                  - s3:DeleteObject
-                Resource: !Sub '${SiteBucket.Arn}/*'
-              - Effect: Allow
-                Action:
-                  - logs:CreateLogStream
-                  - logs:PutLogEvents
-                  - logs:DescribeLogStreams
-                Resource:
-                  - !GetAtt DeployLogGroup.Arn
-                  - !Sub '${DeployLogGroup.Arn}:*'
-              - Effect: Allow
-                Action: cloudwatch:PutMetricData
-                Resource: '*'
-                Condition:
-                  StringEquals:
-                    cloudwatch:namespace: XStream/DevSecOps
+      ManagedPolicyArns:
+        - !Ref DeployFrontendAssetsPolicy
 
-  # Least-privilege IAM CI user scoped strictly to SiteBucket, DeployLogGroup, and XStream/DevSecOps metrics
+  # Least-privilege IAM CI user bound to the same shared scoped deployment policy
   GitHubCiDeployUser:
     Type: AWS::IAM::User
     Properties:
       UserName: !Sub '${AWS::StackName}-ci-deploy'
-      Policies:
-        - PolicyName: DeployFrontendAssetsAndTelemetry
-          PolicyDocument:
-            Version: '2012-10-17'
-            Statement:
-              - Effect: Allow
-                Action: s3:ListBucket
-                Resource: !GetAtt SiteBucket.Arn
-              - Effect: Allow
-                Action:
-                  - s3:PutObject
-                  - s3:DeleteObject
-                Resource: !Sub '${SiteBucket.Arn}/*'
-              - Effect: Allow
-                Action:
-                  - logs:CreateLogStream
-                  - logs:PutLogEvents
-                  - logs:DescribeLogStreams
-                Resource:
-                  - !GetAtt DeployLogGroup.Arn
-                  - !Sub '${DeployLogGroup.Arn}:*'
-              - Effect: Allow
-                Action: cloudwatch:PutMetricData
-                Resource: '*'
-                Condition:
-                  StringEquals:
-                    cloudwatch:namespace: XStream/DevSecOps
+      ManagedPolicyArns:
+        - !Ref DeployFrontendAssetsPolicy
 
   # API Gateway v2 HTTP API providing managed HTTPS in front of the HTTP-only S3 website endpoint
   SiteHttpsApi:
