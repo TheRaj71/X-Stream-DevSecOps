@@ -1,0 +1,30 @@
+{
+  "rewrites": [
+    {
+      "source": "/mov/:movieID",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|whatsapp|facebookexternalhit|Facebot|Twitterbot|twitterbot|TelegramBot|telegrambot|LinkedInBot|linkedinbot|Slackbot|slackbot|Discordbot|discordbot|SkypeUriPreview|Pinterest|Viber|LINE|redditbot|Snapchat|TeamsBot|MicrosoftPreview).*"
+        }
+      ],
+      "destination": "/api/share-preview?kind=movie&id=:movieID"
+    },
+    {
+      "source": "/ser/:seriesID",
+      "has": [
+        {
+          "type": "header",
+          "key": "user-agent",
+          "value": ".*(WhatsApp|whatsapp|facebookexternalhit|Facebot|Twitterbot|twitterbot|TelegramBot|telegrambot|LinkedInBot|linkedinbot|Slackbot|slackbot|Discordbot|discordbot|SkypeUriPreview|Pinterest|Viber|LINE|redditbot|Snapchat|TeamsBot|MicrosoftPreview).*"
+        }
+      ],
+      "destination": "/api/share-preview?kind=series&id=:seriesID"
+    },
+    {
+      "source": "/(.*)",
+      "destination": "/"
+    }
+  ]
+}
