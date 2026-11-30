@@ -120,17 +120,17 @@ jobs:
       contents: read
       id-token: write
     steps:
+      # Check out repo first (before downloading artifact) when ECR push is enabled
+      - name: Check out source for ECR push
+        if: vars.ECR_REPOSITORY_URI != ''
+        uses: actions/checkout@v6
+
       # Download the compiled Vite bundle produced by the verify job
       - name: Download build artifact
         uses: actions/download-artifact@v4
         with:
           name: frontend-dist
           path: dist
-
-      # Check out repo only if pushing the Docker image to ECR
-      - name: Check out source for ECR push
-        if: vars.ECR_REPOSITORY_URI != ''
-        uses: actions/checkout@v6
 
       # Preferred OIDC authentication path (active when vars.AWS_AUTH_MODE == 'oidc')
       - name: Configure AWS credentials (OIDC)
