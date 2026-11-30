@@ -41,6 +41,16 @@ jobs:
 
       - name: Build static site
         working-directory: frontend
+        env:
+          VITE_APPWRITE_DATABASE_ID: ${{ vars.VITE_APPWRITE_DATABASE_ID }}
+          VITE_APPWRITE_PROJECT_ID: ${{ vars.VITE_APPWRITE_PROJECT_ID }}
+          VITE_APPWRITE_ENDPOINT: ${{ vars.VITE_APPWRITE_ENDPOINT }}
+          VITE_TG_USERNAME: ${{ vars.VITE_TG_USERNAME }}
+          VITE_TG_URL: ${{ vars.VITE_TG_URL }}
+          VITE_BASE_URL: ${{ vars.VITE_BASE_URL }}
+          VITE_SITENAME: ${{ vars.VITE_SITENAME }}
+          VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
         run: npm run build
 
       - name: Build frontend Docker image

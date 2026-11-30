@@ -5,21 +5,23 @@ import { getFirestore } from "firebase/firestore";
 
 // Your web app's Firebase configuration
 const firebaseConfig = {
-  apiKey: "AIzaSyDspAMoxizfNuNsntDTM7Nna7go3k9GSv0",
-  authDomain: "srilinks4k-d79b0.firebaseapp.com",
-  projectId: "srilinks4k-d79b0",
-  storageBucket: "srilinks4k-d79b0.firebasestorage.app",
-  messagingSenderId: "521896668238",
-  appId: "1:521896668238:web:7423e5baa781219423e71f",
-  measurementId: "G-SKZ6PRDH63"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "srilinks4k-d79b0.firebaseapp.com",
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "srilinks4k-d79b0",
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "srilinks4k-d79b0.firebasestorage.app",
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "521896668238",
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || "1:521896668238:web:7423e5baa781219423e71f",
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || "G-SKZ6PRDH63"
 };
 
-// Initialize Firebase
-const app = initializeApp(firebaseConfig);
-const analytics = getAnalytics(app);
+// Initialize Firebase only when API key is configured
+const app = firebaseConfig.apiKey ? initializeApp(firebaseConfig) : null;
+if (app) {
+  getAnalytics(app);
+}
 
 // Initialize Auth and Firestore with the app instance
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+export const auth = app ? getAuth(app) : null;
+export const db = app ? getFirestore(app) : null;
 
 export default app;
