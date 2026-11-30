@@ -147,16 +147,17 @@ jobs:
             STREAM_NAME="github-run-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             aws logs create-log-stream --log-group-name "${LOG_GROUP}" --log-stream-name "${STREAM_NAME}" || true
             TS_MS=$(( $(date +%s) * 1000 ))
-            MSG=$(jq -nc \
+            jq -nc \
+              --argjson ts "${TS_MS}" \
               --arg status "${DEPLOY_OUTCOME}" \
               --arg sha "${GITHUB_SHA}" \
               --arg actor "${GITHUB_ACTOR}" \
               --arg run_id "${GITHUB_RUN_ID}" \
               --arg bucket "${{ vars.S3_BUCKET_NAME }}" \
               --arg url "${WEBSITE_URL}" \
-              '{event:"frontend_deploy",status:$status,sha:$sha,actor:$actor,run_id:$run_id,bucket:$bucket,website_url:$url}')
+              '[{timestamp:$ts,message:({event:"frontend_deploy",status:$status,sha:$sha,actor:$actor,run_id:$run_id,bucket:$bucket,website_url:$url}|tojson)}]' > /tmp/cw-log-events.json
             aws logs put-log-events \
               --log-group-name "${LOG_GROUP}" \
               --log-stream-name "${STREAM_NAME}" \
-              --log-events "timestamp=${TS_MS},message=${MSG}"
+              --log-events file:///tmp/cw-log-events.json
           fi
