@@ -86,7 +86,7 @@ jobs:
 
   deploy:
     name: Deploy static frontend
-    if: github.event_name != 'pull_request' && vars.AWS_DEPLOY_ROLE_ARN != ''
+    if: github.event_name != 'pull_request' && vars.S3_BUCKET_NAME != ''
     needs: verify
     runs-on: ubuntu-latest
     permissions:
@@ -99,10 +99,19 @@ jobs:
           name: frontend-dist
           path: dist
 
-      - name: Configure short-lived AWS credentials
+      - name: Configure AWS credentials (OIDC)
+        if: vars.AWS_AUTH_MODE == 'oidc' && vars.AWS_DEPLOY_ROLE_ARN != ''
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Configure AWS credentials (least-privilege CI user)
+        if: vars.AWS_AUTH_MODE != 'oidc'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ vars.AWS_REGION }}
 
       - name: Sync static site to S3 bucket

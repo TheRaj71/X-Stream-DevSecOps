@@ -180,6 +180,38 @@ Resources:
                   StringEquals:
                     cloudwatch:namespace: XStream/DevSecOps
 
+  GitHubCiDeployUser:
+    Type: AWS::IAM::User
+    Properties:
+      UserName: !Sub '${AWS::StackName}-ci-deploy'
+      Policies:
+        - PolicyName: DeployFrontendAssetsAndTelemetry
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt SiteBucket.Arn
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub '${SiteBucket.Arn}/*'
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  - !GetAtt DeployLogGroup.Arn
+                  - !Sub '${DeployLogGroup.Arn}:*'
+              - Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: XStream/DevSecOps
+
 Outputs:
   WebsiteUrl:
     Description: S3 static website URL
@@ -188,6 +220,8 @@ Outputs:
     Value: !Ref SiteBucket
   GitHubDeployRoleArn:
     Value: !GetAtt GitHubDeployRole.Arn
+  GitHubCiDeployUserName:
+    Value: !Ref GitHubCiDeployUser
   LogGroupName:
     Value: !Ref DeployLogGroup
   DashboardName:
