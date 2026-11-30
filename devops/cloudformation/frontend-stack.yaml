@@ -18,6 +18,9 @@ Resources:
         - sts.amazonaws.com
       ThumbprintList:
         - 6938fd4d98bab03faadb97b34396831e3780aea1
+        - 1b511abead59c6ce207077c0bf0e0043b1382612
+        - ab9d0263244dd0326eb67015705a667e79cfe998
+        - cabd2a79a1076a31f21d253635cb039d4329a5e8
 
   SiteBucket:
     Type: AWS::S3::Bucket
